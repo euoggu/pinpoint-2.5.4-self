@@ -1,6 +1,6 @@
 import { Component, OnInit, OnDestroy, AfterViewInit, ComponentFactoryResolver, Injector, ChangeDetectionStrategy, ChangeDetectorRef } from '@angular/core';
-import { Subject, Observable, fromEvent } from 'rxjs';
-import { takeUntil, filter, delay, tap, map } from 'rxjs/operators';
+import { Subject, Observable, fromEvent, timer, EMPTY } from 'rxjs';
+import { takeUntil, filter, tap, switchMap } from 'rxjs/operators';
 
 import {
     StoreHelperService,
@@ -37,6 +37,7 @@ const enum MessageTemplate {
 export class RealTimeContainerComponent implements OnInit, AfterViewInit, OnDestroy {
     private unsubscribe = new Subject<void>();
     private serviceType = '';
+    private isWAS = false;
 
     activeOnly = false;
     isPinUp = true;
@@ -127,6 +128,7 @@ export class RealTimeContainerComponent implements OnInit, AfterViewInit, OnDest
             filter(() => !(this.isPinUp && this.applicationName !== ''))
         ).subscribe((target: ISelectedTarget) => {
             const [applicationName, serviceType] = target.node[0].split('^');
+            this.isWAS = target.isWAS;
 
             if (target.isWAS) {
                 if (!this.isSameWithCurrentTarget(applicationName, serviceType)) {
@@ -147,29 +149,35 @@ export class RealTimeContainerComponent implements OnInit, AfterViewInit, OnDest
     }
 
     private addEventListener(): void {
-        const visibility$ = fromEvent(document, 'visibilitychange').pipe(takeUntil(this.unsubscribe));
+        fromEvent(document, 'visibilitychange').pipe(
+            takeUntil(this.unsubscribe),
+            switchMap(() => {
+                if (document.hidden) {
+                    return timer(60000).pipe(
+                        filter(() => this.realTimeWebSocketService.isOpened()),
+                        tap(() => {
+                            this.realTimeWebSocketService.close();
+                        })
+                    );
+                } else if (
+                    this.isWAS &&
+                    !this.hiddenComponent &&
+                    this.applicationName !== '' &&
+                    !this.realTimeWebSocketService.isOpened() &&
+                    this.messageTemplate !== MessageTemplate.LOADING
+                ) {
+                    this.onRetry();
+                }
 
-        // visible
-        // visibility$.pipe(
-        //     filter(() => !document.hidden),
-        //     filter(() => !this.realTimeWebSocketService.isOpened())
-        // ).subscribe(() => {
-        //     this.onRetry();
-        // });
-
-        // hidden
-        visibility$.pipe(
-            filter(() => document.hidden),
-            delay(10000),
-            filter(() => document.hidden),
-        ).subscribe(() => {
-            this.realTimeWebSocketService.close();
-        });
+                return EMPTY;
+            })
+        ).subscribe();
     }
 
     private resetState() {
         this.applicationName = '';
         this.serviceType = '';
+        this.isWAS = false;
         this.activeRequestCounts = null;
         this.isPinUp = true;
     }

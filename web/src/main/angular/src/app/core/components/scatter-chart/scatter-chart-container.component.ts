@@ -1,6 +1,6 @@
 import { Component, OnInit, OnDestroy, ComponentFactoryResolver, Injector, ChangeDetectionStrategy, ChangeDetectorRef } from '@angular/core';
-import { Subject, forkJoin, fromEvent } from 'rxjs';
-import { takeUntil, filter, delay, tap } from 'rxjs/operators';
+import { Subject, forkJoin, fromEvent, timer, EMPTY } from 'rxjs';
+import { takeUntil, filter, delay, tap, switchMap } from 'rxjs/operators';
 import { TranslateService } from '@ngx-translate/core';
 
 import {
@@ -174,30 +174,29 @@ export class ScatterChartContainerComponent implements OnInit, OnDestroy {
     }
 
     private addEventListener(): void {
-        const visibility$ = fromEvent(document, 'visibilitychange').pipe(
+        fromEvent(document, 'visibilitychange').pipe(
             takeUntil(this.unsubscribe),
-            filter(() => this.scatterChartMode === ScatterChart.MODE.REALTIME)
-        );
+            filter(() => this.scatterChartMode === ScatterChart.MODE.REALTIME),
+            switchMap(() => {
+                if (document.hidden) {
+                    return timer(60000).pipe(
+                        tap(() => {
+                            this.scatterChartDataService.stopLoad();
+                        })
+                    );
+                } else if (!this.shouldHide && !!this.selectedApplication && !this.scatterChartDataService.isConnected()) {
+                    this.reset();
+                    return timer(1000).pipe(
+                        tap(() => {
+                            this.getScatterData();
+                            this.cd.detectChanges();
+                        })
+                    );
+                }
 
-        // visible
-        // visibility$.pipe(
-        //     filter(() => !document.hidden),
-        //     filter(() => !this.scatterChartDataService.isConnected()),
-        //     tap(() => this.reset()),
-        //     delay(1000)
-        // ).subscribe(() => {
-        //     this.getScatterData();
-        //     this.cd.detectChanges();
-        // });
-
-        // hidden
-        visibility$.pipe(
-            filter(() => document.hidden),
-            delay(10000),
-            filter(() => document.hidden),
-        ).subscribe(() => {
-            this.scatterChartDataService.stopLoad();
-        });
+                return EMPTY;
+            })
+        ).subscribe();
     }
 
     private setScatterY() {

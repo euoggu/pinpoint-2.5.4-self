@@ -1,7 +1,7 @@
 import { Component, OnInit, OnDestroy, Inject, ComponentFactoryResolver, Injector, ChangeDetectorRef, ChangeDetectionStrategy } from '@angular/core';
 import { Router, NavigationStart, RouterEvent } from '@angular/router';
-import { Subject, of, interval, EMPTY, fromEvent } from 'rxjs';
-import { takeUntil, filter, switchMap, tap, delayWhen, pluck, startWith, catchError, delay } from 'rxjs/operators';
+import { Subject, of, interval, EMPTY, fromEvent, timer } from 'rxjs';
+import { takeUntil, filter, switchMap, tap, delayWhen, pluck, startWith, catchError } from 'rxjs/operators';
 import { TranslateService } from '@ngx-translate/core';
 
 import {
@@ -32,6 +32,8 @@ import { ServerMapRangeHandlerService } from './server-map-range-handler.service
 export class ServerMapContainerComponent implements OnInit, OnDestroy {
     private unsubscribe = new Subject<void>();
     private visibilityHidden = new Subject<void>();
+    private visibilityVisible = new Subject<boolean>();
+    private isPausedByVisibility = false;
 
     i18nText: { [key: string]: string } = {
         NO_AGENTS: ''
@@ -91,6 +93,7 @@ export class ServerMapContainerComponent implements OnInit, OnDestroy {
                 this.useDisable = true;
                 this.baseApplicationKey = urlService.getPathValue(UrlPathId.APPLICATION).getKeyStr();
                 this.shouldRefresh = true;
+                this.isPausedByVisibility = false;
 
                 if (urlService.isValueChanged(UrlPathId.APPLICATION)) {
                     this.mapData = null;
@@ -98,16 +101,27 @@ export class ServerMapContainerComponent implements OnInit, OnDestroy {
             }),
             switchMap((urlService: NewUrlStateNotificationService) => {
                 if (urlService.isRealTimeMode()) {
-                    const endTime = urlService.getUrlServerTimeData();
+                    const initialEndTime = urlService.getUrlServerTimeData();
                     const period = this.webAppSettingDataService.getSystemDefaultPeriod();
-                    const range = [endTime - period.getMiliSeconds(), endTime];
 
-                    return this.serverMapRangeHandlerService.onFetchCompleted$.pipe(
-                        takeUntil(this.visibilityHidden),
-                        delayWhen(({delay: delayTime}: {delay: number}) => interval(delayTime)),
-                        pluck('range'),
-                        tap(() => this.shouldRefresh = false),
-                        startWith(range),
+                    return this.visibilityVisible.pipe(
+                        startWith(false),
+                        switchMap((resumed: boolean) => {
+                            const endTime = resumed ? Date.now() : initialEndTime;
+                            const range = [endTime - period.getMiliSeconds(), endTime];
+
+                            if (resumed && this.mapData) {
+                                this.shouldRefresh = false;
+                            }
+
+                            return this.serverMapRangeHandlerService.onFetchCompleted$.pipe(
+                                takeUntil(this.visibilityHidden),
+                                delayWhen(({delay: delayTime}: {delay: number}) => interval(delayTime)),
+                                pluck('range'),
+                                tap(() => this.shouldRefresh = false),
+                                startWith(range),
+                            );
+                        })
                     );
                 } else {
                     const range = [urlService.getStartTimeToNumber(), urlService.getEndTimeToNumber()];
@@ -191,13 +205,24 @@ export class ServerMapContainerComponent implements OnInit, OnDestroy {
     private addEventListener(): void {
         fromEvent(document, 'visibilitychange').pipe(
             takeUntil(this.unsubscribe),
-            filter(() => document.hidden),
             filter(() => this.newUrlStateNotificationService.isRealTimeMode()),
-            delay(10000),
-            filter(() => document.hidden),
-        ).subscribe(() => {
-            this.visibilityHidden.next();
-        });
+            switchMap(() => {
+                if (document.hidden) {
+                    return timer(60000).pipe(
+                        filter(() => !this.isPausedByVisibility),
+                        tap(() => {
+                            this.isPausedByVisibility = true;
+                            this.visibilityHidden.next();
+                        })
+                    );
+                } else if (this.isPausedByVisibility) {
+                    this.isPausedByVisibility = false;
+                    this.visibilityVisible.next(true);
+                }
+
+                return EMPTY;
+            })
+        ).subscribe();
     }
 
     private getI18NText(): void {

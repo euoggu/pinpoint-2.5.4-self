@@ -1,6 +1,6 @@
 import { Component, OnInit, OnDestroy, ViewChild, ElementRef, Renderer2, ComponentFactoryResolver, Injector } from '@angular/core';
-import { Observable, Subject, of, forkJoin, Subscription, fromEvent } from 'rxjs';
-import { takeUntil, delay, tap, filter } from 'rxjs/operators';
+import { Observable, Subject, of, forkJoin, Subscription, fromEvent, timer, EMPTY } from 'rxjs';
+import { takeUntil, delay, tap, filter, switchMap } from 'rxjs/operators';
 import { TranslateService } from '@ngx-translate/core';
 
 import {
@@ -161,29 +161,28 @@ export class ScatterChartForFullScreenModeContainerComponent implements OnInit, 
     }
 
     private addEventListener(): void {
-        const visibility$ = fromEvent(document, 'visibilitychange').pipe(
+        fromEvent(document, 'visibilitychange').pipe(
             takeUntil(this.unsubscribe),
-            filter(() => this.scatterChartMode === ScatterChart.MODE.REALTIME)
-        );
+            filter(() => this.scatterChartMode === ScatterChart.MODE.REALTIME),
+            switchMap(() => {
+                if (document.hidden) {
+                    return timer(60000).pipe(
+                        tap(() => {
+                            this.scatterChartDataService.stopLoad();
+                        })
+                    );
+                } else if (!!this.selectedApplication && !this.scatterChartDataService.isConnected()) {
+                    this.reset();
+                    return timer(1000).pipe(
+                        tap(() => {
+                            this.getScatterData();
+                        })
+                    );
+                }
 
-        // visible
-        visibility$.pipe(
-            filter(() => !document.hidden),
-            filter(() => !this.scatterChartDataService.isConnected()),
-            tap(() => this.reset()),
-            delay(1000)
-        ).subscribe(() => {
-            this.getScatterData();
-        });
-
-        // hidden
-        visibility$.pipe(
-            filter(() => document.hidden),
-            delay(10000),
-            filter(() => document.hidden),
-        ).subscribe(() => {
-            this.scatterChartDataService.stopLoad();
-        });
+                return EMPTY;
+            })
+        ).subscribe();
     }
 
     private setScatterY(): void {

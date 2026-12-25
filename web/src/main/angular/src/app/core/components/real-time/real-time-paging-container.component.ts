@@ -1,6 +1,6 @@
 import { Component, OnInit, OnDestroy, AfterViewInit } from '@angular/core';
-import { Subject, fromEvent } from 'rxjs';
-import { takeUntil, filter, delay } from 'rxjs/operators';
+import { Subject, fromEvent, timer, EMPTY } from 'rxjs';
+import { takeUntil, filter, tap, switchMap } from 'rxjs/operators';
 
 import { UrlPathId, UrlPath, UrlQuery } from 'app/shared/models';
 import { NewUrlStateNotificationService, UrlRouteManagerService, AnalyticsService, TRACKED_EVENT_LIST } from 'app/shared/services';
@@ -80,32 +80,26 @@ export class RealTimePagingContainerComponent implements OnInit, AfterViewInit, 
         this.unsubscribe.complete();
     }
     private addEventListener(): void {
-        const visibility$ = fromEvent(document, 'visibilitychange').pipe(takeUntil(this.unsubscribe));
+        fromEvent(document, 'visibilitychange').pipe(
+            takeUntil(this.unsubscribe),
+            switchMap(() => {
+                if (document.hidden) {
+                    return timer(60000).pipe(
+                        filter(() => this.realTimeWebSocketService.isOpened()),
+                        tap(() => {
+                            this.realTimeWebSocketService.close();
+                        })
+                    );
+                } else if (
+                    !this.realTimeWebSocketService.isOpened() &&
+                    this.messageTemplate !== MessageTemplate.LOADING
+                ) {
+                    this.onRetry();
+                }
 
-        // visible
-        visibility$.pipe(
-            filter(() => {
-                return !document.hidden;
-            }),
-            filter(() => {
-                return !this.realTimeWebSocketService.isOpened();
+                return EMPTY;
             })
-        ).subscribe(() => {
-            this.onRetry();
-        });
-
-        // hidden
-        visibility$.pipe(
-            filter(() => {
-                return document.hidden;
-            }),
-            delay(60000),
-            filter(() => {
-                return document.hidden;
-            }),
-        ).subscribe(() => {
-            this.realTimeWebSocketService.close();
-        });
+        ).subscribe();
     }
     private resetState() {
         this.applicationName = '';
